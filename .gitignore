@@ -1,0 +1,4 @@
+.env
+config/searxng/settings.yml
+__pycache__/
+.DS_Store

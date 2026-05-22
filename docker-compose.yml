@@ -1,0 +1,117 @@
+version: "3.8"
+
+# ─────────────────────────────────────────────────────────
+# local-ai-stack — Full local AI setup in one command
+#
+# Services:
+#   ollama        — LLM runtime (pull and run any model)
+#   open-webui    — ChatGPT-like UI for Ollama
+#   litellm       — Unified API proxy (OpenAI-compatible)
+#   qdrant        — Vector database for RAG apps
+#   searxng       — Private web search (no API keys)
+#
+# Start:  docker compose up -d
+# Stop:   docker compose down
+# Logs:   docker compose logs -f <service>
+# ─────────────────────────────────────────────────────────
+
+services:
+
+  # ── Ollama: Local LLM runtime ──────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: local-ai-ollama
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-24h}
+      - OLLAMA_HOST=0.0.0.0
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    # GPU support — uncomment for NVIDIA:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # ── Open WebUI: ChatGPT-like interface ─────────────────
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: local-ai-webui
+    restart: unless-stopped
+    ports:
+      - "${WEBUI_PORT:-3000}:8080"
+    volumes:
+      - webui_data:/app/backend/data
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:-change-me-in-production}
+      - ENABLE_RAG_WEB_SEARCH=true
+      - RAG_WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  # ── LiteLLM: Unified OpenAI-compatible proxy ───────────
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: local-ai-litellm
+    restart: unless-stopped
+    ports:
+      - "${LITELLM_PORT:-4000}:4000"
+    volumes:
+      - ./config/litellm.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-local-ai-master}
+      - DATABASE_URL=${LITELLM_DATABASE_URL:-}
+    depends_on:
+      - ollama
+
+  # ── Qdrant: Vector database for RAG ───────────────────
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: local-ai-qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+
+  # ── SearXNG: Private web search ────────────────────────
+  searxng:
+    image: searxng/searxng:latest
+    container_name: local-ai-searxng
+    restart: unless-stopped
+    ports:
+      - "${SEARXNG_PORT:-8080}:8080"
+    volumes:
+      - ./config/searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET:-change-me}
+      - SEARXNG_BASE_URL=http://localhost:${SEARXNG_PORT:-8080}/
+
+volumes:
+  ollama_data:
+    name: local-ai-ollama
+  webui_data:
+    name: local-ai-webui
+  qdrant_data:
+    name: local-ai-qdrant
+
+networks:
+  default:
+    name: local-ai-network
